@@ -1,0 +1,174 @@
+import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
+import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { describe, expect, it, vi } from "vitest";
+import plugin from "./index.js";
+
+async function createPayloadRunner() {
+  const provider = await registerSingleProviderPlugin(plugin);
+  return (
+    modelId: string,
+    payload: Record<string, unknown>,
+    thinkingLevel?: "high",
+    options: Parameters<StreamFn>[2] = {},
+  ) => {
+    let capturedPayload: Record<string, unknown> | undefined;
+    const streamFn: StreamFn = (model, _context, streamOptions) => {
+      streamOptions?.onPayload?.(payload as never, model as never);
+      capturedPayload = payload;
+      return {} as never;
+    };
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "kilocode",
+      modelId,
+      thinkingLevel,
+      streamFn,
+    } as never);
+    void wrapped?.(
+      {
+        api: "openai-completions",
+        provider: "kilocode",
+        id: modelId,
+      } as Model<"openai-completions">,
+      { messages: [] } as Context,
+      options,
+    );
+    return capturedPayload;
+  };
+}
+
+describe("kilocode provider plugin", () => {
+  it("wires kilocode-thinking stream hooks", async () => {
+    const run = await createPayloadRunner();
+    const makePayload = () => ({ config: { thinkingConfig: { thinkingBudget: -1 } } });
+    expect(run("openai/gpt-5.4", makePayload(), "high")).toEqual({
+      config: { thinkingConfig: { thinkingBudget: -1 } },
+      reasoning: { effort: "high" },
+    });
+    expect(run("kilo-auto/balanced", makePayload(), "high")).not.toHaveProperty("reasoning");
+  });
+
+  it("normalizes string stop after caller payload hooks", async () => {
+    const run = await createPayloadRunner();
+    const result = run("deepseek/deepseek-v4-flash", {}, undefined, {
+      onPayload: (payload) => {
+        (payload as Record<string, unknown>).stop = "\n";
+      },
+    });
+    expect(result?.stop).toEqual(["\n"]);
+  });
+
+  it.each([false, true])(
+    "normalizes stop on the transmitted replacement payload (async=%s)",
+    async (asynchronous) => {
+      vi.stubEnv("NO_PROXY", "127.0.0.1");
+      vi.stubEnv("no_proxy", "127.0.0.1");
+      const requests: Array<{ path?: string; body: Record<string, unknown> }> = [];
+      try {
+        await withServer(
+          (request, response) => {
+            let body = "";
+            request.setEncoding("utf8").on("data", (chunk: string) => {
+              body += chunk;
+            });
+            request.once("end", () => {
+              requests.push({ path: request.url, body: JSON.parse(body) });
+              response.writeHead(200, { "content-type": "text/event-stream" });
+              response.end(
+                `data: ${JSON.stringify({ id: "kilo_fixture", choices: [{ index: 0, delta: { content: "READY" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+              );
+            });
+          },
+          async (origin) => {
+            const provider = await registerSingleProviderPlugin(plugin);
+            const model: Model<"openai-completions"> = {
+              id: "deepseek/deepseek-v4-flash",
+              name: "Synthetic Kilo model",
+              provider: "kilocode",
+              api: "openai-completions",
+              baseUrl: `${origin}/v1`,
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 8192,
+              maxTokens: 128,
+            };
+            const wrapped = provider.wrapStreamFn?.({
+              provider: "kilocode",
+              modelId: model.id,
+              streamFn: streamSimple,
+            });
+            expect(wrapped).toBeDefined();
+            if (!wrapped) {
+              throw new Error("Missing Kilo transport hook");
+            }
+            const stream = await wrapped(
+              model,
+              { messages: [{ role: "user", content: "Synthetic probe", timestamp: 1 }] },
+              {
+                apiKey: "synthetic-key",
+                onPayload: (payload) => {
+                  const replacement = { ...asRecord(payload), stop: "END", temperature: 0.25 };
+                  return asynchronous ? Promise.resolve(replacement) : replacement;
+                },
+              },
+            );
+            expect(await stream.result()).toMatchObject({
+              stopReason: "stop",
+              content: [{ type: "text", text: "READY" }],
+            });
+            expect(requests).toEqual([
+              {
+                path: "/v1/chat/completions",
+                body: expect.objectContaining({
+                  model: model.id,
+                  stop: ["END"],
+                  temperature: 0.25,
+                }),
+              },
+            ]);
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("publishes configured Kilo models through plugin-owned catalog augmentation", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+
+    expect(
+      provider.augmentModelCatalog?.({
+        config: {
+          models: {
+            providers: {
+              kilocode: {
+                models: [
+                  {
+                    id: "google/gemini-3-pro-preview",
+                    name: "Gemini 3 Pro Preview",
+                    input: ["text", "image"],
+                    reasoning: true,
+                    contextWindow: 1048576,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      } as never),
+    ).toEqual([
+      {
+        provider: "kilocode",
+        id: "google/gemini-3.1-pro-preview",
+        name: "Gemini 3 Pro Preview",
+        input: ["text", "image"],
+        reasoning: true,
+        contextWindow: 1048576,
+      },
+    ]);
+  });
+});
