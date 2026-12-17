@@ -216,7 +216,7 @@ jobs:
           fi
 
       - name: Prepare Git owner
-        uses: openclaw/openclaw/.github/actions/git-owner@c30efcb58a050bc5c449381e732125662e87faae
+        uses: openclaw/openclaw/.github/actions/git-owner@4b2d5d66d5919f2e13b4ed175ef441764e927c54
 
       - name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
