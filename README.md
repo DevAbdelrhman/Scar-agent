@@ -19,6 +19,16 @@ Onboarding configures your provider and Gateway. For the full setup guide, see [
 
 Agents can run commands, work with files, and send messages according to their tool policy. Review the [security guide](https://docs.openclaw.ai/gateway/security) and channel access controls before connecting accounts.
 
+## Project members
+
+- Mohamed Wahid
+- Ahmed Ashraf
+- Manar Wahid
+- Alzhraa Adel
+- Menna allah Abdelhamed Ahmed
+- Menna allah Emad
+- Mohamed Mostafa
+
 ## Project links
 
 - [OpenClaw documentation](https://docs.openclaw.ai)
